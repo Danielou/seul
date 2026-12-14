@@ -47,7 +47,9 @@ another host over ssh, or a cloud remote through rclone.
 
 ## Install
 
-Python ≥ 3.9, standard library only. `ssh` and `rclone` are needed only for those options.
+**Linux only**, by choice. Python ≥ 3.9, standard library only. `ssh` and `rclone` are needed only
+for those options. Over ssh, the remote host needs GNU `find` and `md5sum` (any ordinary Linux
+distribution; BusyBox-only NAS firmwares may lack `find -printf`).
 
 ```
 pipx install git+https://github.com/Danielou/seul      # or simply:

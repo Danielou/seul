@@ -35,6 +35,8 @@ jumeaux, et quatre fichiers sont lus en parallèle (`-j`). Pour un contrôle cha
 `contrib/` contient un minuteur systemd et un script qui ne notifie que si un fichier récent
 n'a aucune copie.
 
+**Linux seulement**, par choix. Côté ssh, la machine distante doit avoir `find` (GNU) et `md5sum`.
+
 Messages en français dès que `LANG` commence par `fr`. Manuel : `man/seul.fr.1`.
 Le reste (installation, fonctionnement, outils voisins, limites) : voir README.md.
 
