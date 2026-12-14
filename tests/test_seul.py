@@ -122,7 +122,7 @@ class SeulTest(unittest.TestCase):
 
     def test_old_cache_entries_are_read_again(self):
         def computed(*extra):
-            r = subprocess.run([sys.executable, SEUL, self.src, "-e", self.other, "-f", "json", *extra],
+            r = subprocess.run([sys.executable, SEUL, self.src, "-e", self.other, "-f", "json", "-j", "1", *extra],
                                capture_output=True, text=True,
                                env=dict(os.environ, LANG="C", LC_ALL="C", XDG_CACHE_HOME=self.cachedir.name))
             return int(r.stderr.split("reused, ")[1].split(" computed")[0])
