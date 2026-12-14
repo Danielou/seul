@@ -1,0 +1,8 @@
+[Unit]
+Description=seul: are this week's files stored somewhere else?
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/seul-weekly.sh
+Nice=10
+IOSchedulingClass=idle

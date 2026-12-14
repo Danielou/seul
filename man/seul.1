@@ -24,7 +24,9 @@ Walked files are only opened read-only (O_RDONLY, O_NOATIME when allowed).
 writes an action script.
 .IP \(bu 2
 The only file it may write is the report asked for with \fB-o\fR; it refuses to
-overwrite an existing file.
+overwrite an existing file. Besides it, seul keeps its own hash cache,
+\fI$XDG_CACHE_HOME/seul/hashes.sqlite\fR (default \fI~/.cache\fR), trusted while size and
+modification time are unchanged; \fB--no-cache\fR turns it off.
 .IP \(bu 2
 Remotely it only runs \fBfind\fR and \fBmd5sum\fR (ssh) or \fBrclone lsjson\fR.
 .SH OPTIONS
@@ -70,6 +72,20 @@ Also list the files that have a twin, and where.
 .TP
 .BR \-f ", " \-\-format " " \fBmd\fR|\fBtsv\fR|\fBjson\fR
 Report format (default Markdown).
+.TP
+.B \-\-since \fIWHEN\fR
+Only files modified or arrived (mtime or ctime) since then: \fB7d\fR, \fB12h\fR, \fB2w\fR or
+\fBYYYY-MM-DD\fR. Makes a weekly check quick.
+.TP
+.BR \-j ", " \-\-jobs " " \fIN\fR
+Files hashed in parallel (default 4).
+.TP
+.B \-\-no\-cache
+Do not read or write the hash cache.
+.TP
+.B \-\-cache\-days \fIN\fR
+A cached hash older than N days is computed again (default 180), so a copy that rots
+silently on an old disk is caught within half a year.
 .TP
 .BR \-o ", " \-\-output " " \fIFILE\fR
 Write the report to a new file instead of standard output.

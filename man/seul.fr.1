@@ -28,7 +28,9 @@ Les fichiers parcourus ne sont ouverts qu'en lecture (O_RDONLY, O_NOATIME si per
 Il ne produit aucun script d'action.
 .IP \(bu 2
 Le seul fichier qu'il peut écrire est le rapport demandé par \fB-o\fR ; il
-refuse d'écraser un fichier existant.
+refuse d'écraser un fichier existant. À côté, seul garde son propre cache
+d'empreintes, \fI$XDG_CACHE_HOME/seul/hashes.sqlite\fR (par défaut \fI~/.cache\fR), valable
+tant que taille et date de modification n'ont pas changé ; \fB--no-cache\fR s'en passe.
 .IP \(bu 2
 À distance, il ne lance que \fBfind\fR et \fBmd5sum\fR (ssh), ou
 \fBrclone lsjson\fR (rclone).
@@ -75,6 +77,20 @@ Lister aussi les fichiers qui ont un jumeau, et où.
 .TP
 .BR \-f ", " \-\-format " " \fBmd\fR|\fBtsv\fR|\fBjson\fR
 Format du rapport (défaut Markdown).
+.TP
+.B \-\-since \fIQUAND\fR
+Seulement les fichiers modifiés ou arrivés (mtime ou ctime) depuis : \fB7d\fR, \fB12h\fR,
+\fB2w\fR ou \fBAAAA-MM-JJ\fR. Rend rapide un contrôle hebdomadaire.
+.TP
+.BR \-j ", " \-\-jobs " " \fIN\fR
+Fichiers lus en parallèle (défaut 4).
+.TP
+.B \-\-no\-cache
+Ne pas lire ni écrire le cache des empreintes.
+.TP
+.B \-\-cache\-days \fIN\fR
+Une empreinte en cache de plus de N jours est recalculée (défaut 180) : une copie qui
+s'abîme en silence sur un vieux disque est repérée en six mois au plus.
 .TP
 .BR \-o ", " \-\-output " " \fIFICHIER\fR
 Écrire le rapport dans un fichier neuf plutôt que sur la sortie standard.

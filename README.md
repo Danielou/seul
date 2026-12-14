@@ -20,7 +20,8 @@ $ seul ~/Pictures --ssh nas:/srv/backup --elsewhere ~/Nextcloud
 `seul` **never deletes, moves, copies, renames or modifies anything**, and never writes an
 action script for you to run. Walked files are opened `O_RDONLY` only. The single file it
 can write is the report you ask for with `-o`, and it refuses to overwrite an existing file.
-Over ssh it only runs `find` and `md5sum`; with rclone, only `lsjson`.
+Besides that, it keeps its own hash cache in `~/.cache/seul/hashes.sqlite` (`--no-cache` to
+turn it off). Over ssh it only runs `find` and `md5sum`; with rclone, only `lsjson`.
 The test suite checks that a run leaves every file byte-identical, with the same mtime.
 
 ## Why
@@ -35,10 +36,14 @@ another host over ssh, or a cloud remote through rclone.
 1. Index the places *elsewhere* (local folders, `ssh host find`, `rclone lsjson --hash`).
 2. Walk your directories, keeping precious categories (image, document, note, 3d, audio,
    video, archive) and skipping caches, `.git`, virtualenvs, trash…
-3. For each file, look for twins of the same size elsewhere; if there are any, compare the
-   **full-content MD5** (computed remotely with `md5sum` over ssh, read from rclone's hash).
-4. Report the files with no twin, grouped by directory, heaviest first (Markdown, TSV or JSON).
-5. Exit status: `0` nothing alone, `1` something alone, `2` error. Usable in scripts and timers.
+3. For each file, look for twins of the same size elsewhere; if there are any, compare a
+   **quick hash** (first and last 64 KiB) first, then the **full-content MD5** (computed
+   remotely with `md5sum` over ssh, read from rclone's hash). Four files are read in parallel
+   (`-j`).
+4. Hashes are **cached** by path, size and modification time: the next run only reads what
+   changed. Against an ssh host, a second run over 1,500 files went from 12 s to 0.75 s.
+5. Report the files with no twin, grouped by directory, heaviest first (Markdown, TSV or JSON).
+6. Exit status: `0` nothing alone, `1` something alone, `2` error. Usable in scripts and timers.
 
 ## Install
 
@@ -59,6 +64,19 @@ seul ~ --ssh nas:/srv/backup -o ~/seul-report.md      # whole home against a NAS
 seul ~/Scans -c document -m 100k --list 0             # every scan over 100 KiB, all listed
 seul ~ --rclone gdrive: -f tsv | sort -t$'\t' -k2 -nr | head   # biggest lonely files
 SEUL_ELSEWHERE=~/Nextcloud:~/Sync seul ~/Documents    # default places from the environment
+seul ~ --since 7d --ssh nas:/srv/backup               # is this week's work safe?
+```
+
+## Weekly check
+
+`--since` only looks at files modified or arrived lately (mtime or ctime), so a weekly run
+is quick. `contrib/` holds a systemd user timer and a small script that runs `seul ~ --since 8d`,
+keeps the report, and sends a desktop notification only when a recent file has no copy:
+
+```
+cp contrib/seul-weekly.sh ~/.local/bin/ && cp contrib/seul-weekly.{service,timer} ~/.config/systemd/user/
+# edit the seul options in seul-weekly.sh (your --elsewhere / --ssh / --rclone), then:
+systemctl --user enable --now seul-weekly.timer
 ```
 
 Messages are in English, or in French when `LANG` starts with `fr`.
@@ -76,6 +94,9 @@ Messages are in English, or in French when `LANG` starts with `fr`.
 
 - A slightly edited file (retouched photo, edited note) has no twin anymore: it shows as alone.
 - An rclone remote without MD5 hashes cannot confirm twins.
+- The cache trusts size + modification time: a copy corrupted in place without its mtime
+  changing (an ageing SD card, say) would keep its old hash. So a cached hash is only trusted
+  for 180 days (`--cache-days`), then the file is read again; `--no-cache` re-reads everything now.
 - Twins are found by content, not by name: a renamed copy still counts as a copy.
 
 ## License

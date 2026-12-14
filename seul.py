@@ -10,15 +10,20 @@ S3...). Files with no twin anywhere are reported. Nothing else happens.
 Guarantees: walked files are only ever opened read-only; seul never deletes,
 moves, copies, renames or modifies anything and never generates an action
 script; the only file it may write is the report asked for with -o, and it
-refuses to overwrite an existing file. Over ssh it only runs find and md5sum;
-with rclone, only lsjson.
+refuses to overwrite an existing file. Besides that report, seul keeps one
+file of its own: a cache of the hashes it computed ($XDG_CACHE_HOME/seul/
+hashes.sqlite, disable with --no-cache), so the next run only reads what
+changed. Over ssh it only runs find and md5sum; with rclone, only lsjson.
 
 License: MIT. See README.md and man seul.
 """
-import argparse, collections, hashlib, json, locale, os, shlex, stat, subprocess, sys, time
+import argparse, collections, concurrent.futures, hashlib, json, os, re, shlex, sqlite3, stat
+import subprocess, sys, threading, time
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 BLOCK = 1 << 20
+QUICK = 64 << 10          # quick hash: first and last 64 KiB
+CACHE_DAYS = 180          # a cached hash older than this is read again (catches silent bit rot)
 CATEGORIES = {
     "image": "jpg jpeg png tif tiff bmp gif webp heic heif raw cr2 cr3 nef arw dng xcf kra psd svg",
     "document": "pdf djvu odt ods odp doc docx xls xlsx ppt pptx rtf txt epub ged",
@@ -53,6 +58,15 @@ FR = {
     "files listed per directory (default 10, 0 = all)": "fichiers listés par dossier (défaut 10, 0 = tous)",
     "also list files that have a twin, and where": "lister aussi les fichiers qui ont un jumeau, et où",
     "report format": "format du rapport",
+    "only files modified or arrived since then: 7d, 12h, 2w or YYYY-MM-DD":
+        "seulement les fichiers modifiés ou arrivés depuis : 7d, 12h, 2w ou AAAA-MM-JJ",
+    "files hashed in parallel (default 4)": "fichiers lus en parallèle (défaut 4)",
+    "do not read or write the hash cache": "ne pas lire ni écrire le cache des empreintes",
+    "re-read files whose cached hash is older than N days (default 180)":
+        "relire les fichiers dont l'empreinte en cache a plus de N jours (défaut 180)",
+    "invalid duration: {}": "durée invalide : {}",
+    "- Since: {}": "- Depuis : {}",
+    "  hash cache: {} reused, {} computed": "  cache des empreintes : {} reprises, {} calculées",
     "write the report to a NEW file": "écrire le rapport dans un fichier NEUF",
     "no progress on stderr": "pas de progression sur stderr",
     "usage: ": "usage : ", "positional arguments": "arguments", "options": "options",
@@ -135,13 +149,41 @@ def parse_size(s):
     return int(float(s))
 
 
+def parse_since(s):
+    """'7d', '12h', '2w' or 'YYYY-MM-DD' -> epoch seconds."""
+    m = re.fullmatch(r"\s*(\d+(?:[.,]\d+)?)\s*([hdwj]|sem)\s*", s.lower())
+    if m:
+        unit = {"h": 3600, "d": 86400, "j": 86400, "w": 604800, "sem": 604800}[m.group(2)]
+        return time.time() - float(m.group(1).replace(",", ".")) * unit
+    try:
+        return time.mktime(time.strptime(s.strip(), "%Y-%m-%d"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(_("invalid duration: {}").format(s))
+
+
+def _open_ro(path):
+    try:
+        return os.open(path, os.O_RDONLY | getattr(os, "O_NOATIME", 0))
+    except PermissionError:
+        return os.open(path, os.O_RDONLY)
+
+
+def quick_md5(path, size):
+    """MD5 of the first and last 64 KiB: tells most different files apart without reading them."""
+    fd = _open_ro(path)
+    try:
+        h = hashlib.md5(usedforsecurity=False)
+        h.update(os.pread(fd, QUICK, 0))
+        if size > QUICK:
+            h.update(os.pread(fd, QUICK, max(QUICK, size - QUICK)))
+        return h.hexdigest()
+    finally:
+        os.close(fd)
+
+
 def md5_file(path):
     """Full-content MD5; the file is opened read-only (O_NOATIME when allowed)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOATIME", 0)
-    try:
-        fd = os.open(path, flags)
-    except PermissionError:
-        fd = os.open(path, os.O_RDONLY)
+    fd = _open_ro(path)
     h = hashlib.md5(usedforsecurity=False)
     try:
         while True:
@@ -154,6 +196,70 @@ def md5_file(path):
     return h.hexdigest()
 
 
+class HashCache:
+    """Hashes kept between runs. An entry is trusted while size and mtime are unchanged."""
+
+    def __init__(self, path):
+        self.path, self.data, self.dirty, self.lock = path, {}, set(), threading.Lock()
+        self.hits = self.misses = 0
+        if path and os.path.exists(path):
+            with sqlite3.connect(path) as db:
+                old = time.time() - args.cache_days * 86400
+                try:
+                    rows = db.execute("SELECT place, path, size, mtime, quick, full FROM h2 WHERE checked > ?",
+                                      (old,)).fetchall()
+                except sqlite3.OperationalError:     # first run, or cache from 0.1
+                    rows = []
+                for place, p, size, mtime, quick, full in rows:
+                    self.data[(place, p)] = (size, mtime, quick, full)
+
+    def get(self, place, path, size, mtime):
+        e = self.data.get((place, path))
+        if e and e[0] == size and e[1] == mtime:
+            return e[2], e[3]
+        return None, None
+
+    def put(self, place, path, size, mtime, quick=None, full=None):
+        with self.lock:
+            old = self.data.get((place, path))
+            if old and old[0] == size and old[1] == mtime:
+                quick, full = quick or old[2], full or old[3]
+            self.data[(place, path)] = (size, mtime, quick, full)
+            self.dirty.add((place, path))
+
+    def save(self):
+        if not self.path or not self.dirty:
+            return
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with sqlite3.connect(self.path) as db:
+            db.execute("CREATE TABLE IF NOT EXISTS h2 (place TEXT, path TEXT, size INT, mtime INT,"
+                       " quick TEXT, full TEXT, checked REAL, PRIMARY KEY (place, path))")
+            now = time.time()
+            db.executemany("INSERT OR REPLACE INTO h2 VALUES (?,?,?,?,?,?,?)",
+                           [(k[0], k[1], *self.data[k], now) for k in self.dirty])
+
+
+cache = HashCache(None)
+
+
+def local_hash(path, size, mtime, full):
+    """Quick hash, and full hash when asked, of a local file, through the cache."""
+    q, f = cache.get("local", path, size, mtime)
+    if q and (f or not full):
+        cache.hits += 1
+        return q, f
+    cache.misses += 1
+    if size <= 2 * QUICK:              # small file: the full hash is as cheap as the quick one
+        f = f or md5_file(path)
+        q = f
+    else:
+        q = q or quick_md5(path, size)
+        if full and not f:
+            f = md5_file(path)
+    cache.put("local", path, size, mtime, q, f)
+    return q, f
+
+
 def is_excluded(path, patterns):
     p = path + "/"
     return any(f"/{m}/" in p or p.startswith(m.rstrip("/") + "/") for m in patterns)
@@ -164,7 +270,7 @@ def category(name):
 
 
 def walk(root, patterns, keep, follow):
-    """Yield (path, size, dev, inode, category). Reads metadata only."""
+    """Yield (path, size, dev, inode, category, mtime_ns, changed_s). Reads metadata only."""
     for d, subdirs, files in os.walk(root, followlinks=follow,
                                      onerror=lambda e: say(_("! unreadable: {}").format(e.filename))):
         subdirs[:] = [s for s in subdirs if not is_excluded(os.path.join(d, s), patterns)]
@@ -179,7 +285,8 @@ def walk(root, patterns, keep, follow):
                 say(f"! {path}: {e.strerror}")
                 continue
             if stat.S_ISREG(st.st_mode):
-                yield path, st.st_size, st.st_dev, st.st_ino, cat or "other"
+                yield (path, st.st_size, st.st_dev, st.st_ino, cat or "other", st.st_mtime_ns,
+                       max(st.st_mtime, st.st_ctime))
 
 
 class Elsewhere:
@@ -187,26 +294,27 @@ class Elsewhere:
 
     def __init__(self, kind, target):
         self.kind, self.target = kind, target
-        self.by_size = collections.defaultdict(list)
-        self.md5 = {}
+        self.by_size = collections.defaultdict(list)    # size -> [(path, mtime)]
+        self.md5 = {}                                   # path -> full md5 (ssh, rclone)
+        self.cache_place = f"ssh:{target.split(':', 1)[0]}" if kind == "ssh" else kind
         self.name = f"{kind}:{target}"
 
     def index(self, min_size):
         t0 = time.time()
         if self.kind == "local":
-            for path, size, *_rest in walk(self.target, excludes, lambda c: True, False):
+            for path, size, _d, _i, _c, mtime, _ch in walk(self.target, excludes, lambda c: True, False):
                 if size >= min_size:
-                    self.by_size[size].append(path)
+                    self.by_size[size].append((path, mtime))
         elif self.kind == "ssh":
             host, rpath = self.target.split(":", 1)
-            cmd = f"find {shlex.quote(rpath or '.')} -type f -size +{max(min_size - 1, 0)}c -printf '%s\\t%p\\0'"
+            cmd = f"find {shlex.quote(rpath or '.')} -type f -size +{max(min_size - 1, 0)}c -printf '%s\\t%T@\\t%p\\0'"
             r = subprocess.run(["ssh", "-o", "BatchMode=yes", host, cmd], capture_output=True, timeout=3600)
             if r.returncode not in (0, 1):
                 raise RuntimeError(f"ssh {host}: {r.stderr.decode(errors='replace')[-300:]}")
             for line in r.stdout.split(b"\0"):
                 if line:
-                    size, path = line.decode(errors="surrogateescape").split("\t", 1)
-                    self.by_size[int(size)].append(path)
+                    size, mtime, path = line.decode(errors="surrogateescape").split("\t", 2)
+                    self.by_size[int(size)].append((path, int(float(mtime) * 1000)))
         elif self.kind == "rclone":
             r = subprocess.run(["rclone", "lsjson", "-R", "--files-only", "--hash", "--hash-type", "md5",
                                 self.target], capture_output=True, text=True, timeout=7200)
@@ -215,7 +323,7 @@ class Elsewhere:
             for o in json.loads(r.stdout or "[]"):
                 size = o.get("Size", -1)
                 if size >= min_size:
-                    self.by_size[size].append(o["Path"])
+                    self.by_size[size].append((o["Path"], 0))
                     h = (o.get("Hashes") or {}).get("md5")
                     if h:
                         self.md5[o["Path"]] = h
@@ -225,29 +333,50 @@ class Elsewhere:
     def prefetch(self, sizes):
         """Hash every candidate of these sizes at once (one ssh call instead of one per size)."""
         if self.kind == "ssh":
-            self._hash_missing([p for s in sizes for p in self.by_size.get(s, [])])
+            self._hash_missing([e for s in sizes for e in self.by_size.get(s, [])])
 
-    def hashes(self, size):
-        """Hashes of the files of this size, computed on demand."""
-        self._hash_missing(self.by_size.get(size, []))
-        return {self.md5.get(p) for p in self.by_size.get(size, [])} - {None}
-
-    def _hash_missing(self, paths):
-        missing = [p for p in paths if p not in self.md5]
-        if missing and self.kind == "local":
-            for p in missing:
+    def has_twin(self, size, quick, full_of_source):
+        """True if a file of this place has the same content. full_of_source() hashes the source lazily."""
+        cands = self.by_size.get(size, [])
+        if self.kind == "local":
+            for path, mtime in cands:
                 try:
-                    self.md5[p] = md5_file(p)
+                    q, _f = local_hash(path, size, mtime, False)
+                    if q == quick and local_hash(path, size, mtime, True)[1] == full_of_source():
+                        return True
                 except OSError:
-                    self.md5[p] = None
-        elif missing and self.kind == "ssh":
+                    continue
+            return False
+        self._hash_missing(cands)
+        full = full_of_source()
+        return any(self.md5.get(p) == full for p, _m in cands)
+
+    def _hash_missing(self, entries):
+        missing = []
+        for p, mtime in entries:
+            if p in self.md5:
+                continue
+            if self.kind == "ssh":
+                e = cache.data.get((self.cache_place, p))
+                if e and e[1] == mtime and e[3]:
+                    self.md5[p] = e[3]
+                    cache.hits += 1
+                    continue
+            missing.append((p, mtime))
+        if missing and self.kind == "ssh":
+            cache.misses += len(missing)
+            mtimes = dict(missing)
+            missing = [p for p, _m in missing]
             host = self.target.split(":", 1)[0]
             r = subprocess.run(["ssh", "-o", "BatchMode=yes", host, "xargs -0 md5sum --"],
                                input=b"\0".join(p.encode(errors="surrogateescape") for p in missing),
                                capture_output=True, timeout=7200)
             for line in r.stdout.decode(errors="surrogateescape").splitlines():
                 h, _sep, p = line.partition("  ")
-                self.md5[p.lstrip("*")] = h.lstrip("\\")
+                p, h = p.lstrip("*"), h.lstrip("\\")
+                self.md5[p] = h
+                if p in mtimes:
+                    cache.put(self.cache_place, p, None, mtimes[p], None, h)
             for p in missing:
                 self.md5.setdefault(p, None)
 
@@ -272,28 +401,44 @@ def analyse():
     for root in args.dirs:
         root = os.path.realpath(os.path.expanduser(root))
         patterns = excludes + [r for r in local_roots if r != root]
-        for path, size, dev, ino, cat in walk(root, patterns, keep, args.follow_links):
+        for path, size, dev, ino, cat, mtime, changed in walk(root, patterns, keep, args.follow_links):
             if size < args.min_size or (dev, ino) in seen:
                 continue
+            if args.since is not None and changed < args.since:
+                continue
             seen.add((dev, ino))
-            found.append((root, path, size, cat))
+            found.append((root, path, size, cat, mtime))
     sizes = {f[2] for f in found}
     for pl in places:
         pl.prefetch(sizes & pl.by_size.keys())
-    for root, path, size, cat in found:
-        n += 1
-        if n % 5000 == 0:
-            say(_("  {} files…").format(n))
+
+    def check(item):
+        root, path, size, cat, mtime = item
         where = []
         if any(size in pl.by_size for pl in places):
+            quick, full = local_hash(path, size, mtime, False)
+            memo = [full]
+
+            def full_of_source():
+                if memo[0] is None:
+                    memo[0] = local_hash(path, size, mtime, True)[1]
+                return memo[0]
+            where = [pl.name for pl in places if size in pl.by_size and pl.has_twin(size, quick, full_of_source)]
+        return {"path": path, "size": size, "category": cat, "elsewhere": where, "root": root}
+
+    with concurrent.futures.ThreadPoolExecutor(max(1, args.jobs)) as pool:
+        futures = {pool.submit(check, item): item for item in found}
+        for fut in concurrent.futures.as_completed(futures):
+            n += 1
+            if n % 5000 == 0:
+                say(_("  {} files…").format(n))
             try:
-                h = md5_file(path)
+                results.append(fut.result())
             except OSError as e:
-                say(f"! {path}: {e.strerror}")
-                continue
-            where = [pl.name for pl in places if size in pl.by_size and h in pl.hashes(size)]
-        results.append({"path": path, "size": size, "category": cat, "elsewhere": where, "root": root})
+                say(f"! {futures[fut][1]}: {e.strerror}")
+    results.sort(key=lambda r: r["path"])
     say(_("  {} files examined.").format(n))
+    say(_("  hash cache: {} reused, {} computed").format(cache.hits, cache.misses))
     return results, places
 
 
@@ -327,6 +472,8 @@ def report(results, places):
            f"{time.strftime('%Y-%m-%d %H:%M')} · seul {__version__}\n",
            _("- Walked: {}").format(", ".join(args.dirs)),
            _("- Elsewhere: {}").format(", ".join(p.name for p in places)),
+           *([_("- Since: {}").format(time.strftime("%Y-%m-%d %H:%M", time.localtime(args.since)))]
+             if args.since is not None else []),
            _("- Examined: {} files; **alone: {} ({})**; already elsewhere: {}").format(
                len(results), len(alone), human(total), len(twins)) + "\n",
            _("## By category") + "\n", _("| Category | Size alone |"), "|---|---|"]
@@ -374,6 +521,12 @@ def build_parser():
                     help=_("files listed per directory (default 10, 0 = all)"))
     ap.add_argument("-t", "--twins", action="store_true", help=_("also list files that have a twin, and where"))
     ap.add_argument("-f", "--format", choices=["md", "tsv", "json"], default="md", help=_("report format"))
+    ap.add_argument("--since", type=parse_since, metavar="WHEN",
+                    help=_("only files modified or arrived since then: 7d, 12h, 2w or YYYY-MM-DD"))
+    ap.add_argument("-j", "--jobs", type=int, default=4, metavar="N", help=_("files hashed in parallel (default 4)"))
+    ap.add_argument("--no-cache", action="store_true", help=_("do not read or write the hash cache"))
+    ap.add_argument("--cache-days", type=int, default=CACHE_DAYS, metavar="N",
+                    help=_("re-read files whose cached hash is older than N days (default 180)"))
     ap.add_argument("-o", "--output", metavar="FILE", help=_("write the report to a NEW file"))
     ap.add_argument("-q", "--quiet", action="store_true", help=_("no progress on stderr"))
     ap.add_argument("-V", "--version", action="version", version=f"seul {__version__}")
@@ -381,8 +534,11 @@ def build_parser():
 
 
 def main():
-    global args, excludes
+    global args, excludes, cache
     args = build_parser().parse_args()
+    if not args.no_cache:
+        base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+        cache = HashCache(os.path.join(base, "seul", "hashes.sqlite"))
     excludes = ([] if args.no_default_excludes else list(DEFAULT_EXCLUDES)) + args.exclude
     if args.output and os.path.exists(args.output):
         print("seul: " + _("{} already exists; seul never overwrites a file.").format(args.output), file=sys.stderr)
@@ -392,6 +548,8 @@ def main():
     except (RuntimeError, subprocess.TimeoutExpired) as e:
         print(f"seul: {e}", file=sys.stderr)
         return 2
+    finally:
+        cache.save()
     text = report(results, places)
     if args.output:
         with open(args.output, "x", encoding="utf-8") as f:   # "x": fails if the file exists

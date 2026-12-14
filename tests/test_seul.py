@@ -1,5 +1,5 @@
 """Tests for seul (stdlib unittest). Run: python3 -m unittest discover -s tests"""
-import hashlib, json, os, subprocess, sys, tempfile, unittest
+import hashlib, json, os, subprocess, sys, tempfile, time, unittest
 
 SEUL = os.path.join(os.path.dirname(__file__), "..", "seul.py")
 
@@ -23,6 +23,7 @@ def snapshot(root):
 class SeulTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
+        self.cachedir = tempfile.TemporaryDirectory()
         t = self.tmp.name
         self.src, self.other = os.path.join(t, "src"), os.path.join(t, "other")
         os.makedirs(os.path.join(self.src, "photos"))
@@ -36,6 +37,7 @@ class SeulTest(unittest.TestCase):
 
     def tearDown(self):
         self.tmp.cleanup()
+        self.cachedir.cleanup()
 
     @staticmethod
     def write(root, rel, data):
@@ -43,7 +45,7 @@ class SeulTest(unittest.TestCase):
             f.write(data)
 
     def run_seul(self, *extra):
-        env = dict(os.environ, LANG="C", LC_ALL="C")
+        env = dict(os.environ, LANG="C", LC_ALL="C", XDG_CACHE_HOME=self.cachedir.name)
         return subprocess.run([sys.executable, SEUL, self.src, "-e", self.other, "-q", "-f", "json", *extra],
                               capture_output=True, text=True, env=env)
 
@@ -80,6 +82,58 @@ class SeulTest(unittest.TestCase):
         r = subprocess.run([sys.executable, SEUL, self.src, "-q"], capture_output=True, text=True,
                            env=dict(os.environ, SEUL_ELSEWHERE="", LANG="C", LC_ALL="C"))
         self.assertEqual(r.returncode, 2)
+
+
+    def test_cache_is_reused_and_invalidated(self):
+        first = json.loads(self.run_seul("-t").stdout)
+        self.assertTrue(os.path.exists(os.path.join(self.cachedir.name, "seul", "hashes.sqlite")))
+        r = self.run_seul("-t")
+        second = json.loads(r.stdout)
+        self.assertEqual(first["alone"], second["alone"])
+        # same size, new content, new mtime: the cached hash must not be trusted
+        path = os.path.join(self.src, "photos", "alone.jpg")
+        self.write(self.src, "photos/alone.jpg", b"A" * 20000)
+        os.utime(path, ns=(os.stat(path).st_atime_ns, os.stat(path).st_mtime_ns + 5_000_000_000))
+        third = json.loads(self.run_seul("-t").stdout)
+        self.assertIn("alone.jpg", [os.path.basename(x["path"]) for x in third["twins"]])
+
+    def test_big_files_quick_hash(self):
+        big = b"X" * 300000
+        self.write(self.src, "big.mp4", big)
+        self.write(self.other, "big-copy.mp4", big)
+        self.write(self.src, "big-diff.mp4", b"X" * 150000 + b"Y" + b"X" * 149999)   # same head and tail
+        self.write(self.other, "decoy.mp4", b"Z" * 300000)
+        data = json.loads(self.run_seul("-t", "-j", "3").stdout)
+        self.assertIn("big.mp4", [os.path.basename(x["path"]) for x in data["twins"]])
+        self.assertIn("big-diff.mp4", [os.path.basename(x["path"]) for x in data["alone"]])
+
+    def test_since(self):
+        old = time.time() - 30 * 86400
+        for d, _s, files in os.walk(self.src):
+            for f in files:
+                os.utime(os.path.join(d, f), (old, old))
+        data = json.loads(self.run_seul("--since", "7d").stdout)
+        # ctime counts too: files written by this test just arrived, so they stay
+        self.assertTrue(data["alone"])
+        r = self.run_seul("--since", "1999-01-01")
+        self.assertEqual(r.returncode, 1)
+        bad = self.run_seul("--since", "soon")
+        self.assertEqual(bad.returncode, 2)
+
+    def test_old_cache_entries_are_read_again(self):
+        def computed(*extra):
+            r = subprocess.run([sys.executable, SEUL, self.src, "-e", self.other, "-f", "json", *extra],
+                               capture_output=True, text=True,
+                               env=dict(os.environ, LANG="C", LC_ALL="C", XDG_CACHE_HOME=self.cachedir.name))
+            return int(r.stderr.split("reused, ")[1].split(" computed")[0])
+        fresh = computed()
+        self.assertGreater(fresh, 0)
+        self.assertEqual(computed(), 0)                        # everything comes from the cache
+        self.assertEqual(computed("--cache-days", "0"), fresh)  # too old: everything is read again
+
+    def test_no_cache_writes_nothing(self):
+        self.run_seul("--no-cache")
+        self.assertFalse(os.path.exists(os.path.join(self.cachedir.name, "seul")))
 
 
 if __name__ == "__main__":
