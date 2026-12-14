@@ -28,7 +28,8 @@ overwrite an existing file. Besides it, seul keeps its own hash cache,
 \fI$XDG_CACHE_HOME/seul/hashes.sqlite\fR (default \fI~/.cache\fR), trusted while size and
 modification time are unchanged; \fB--no-cache\fR turns it off.
 .IP \(bu 2
-Remotely it only runs \fBfind\fR and \fBmd5sum\fR (ssh) or \fBrclone lsjson\fR.
+Remotely it only runs \fBfind\fR, \fBstat\fR (BusyBox hosts) and \fBmd5sum\fR (ssh), or
+\fBrclone lsjson\fR.
 .SH OPTIONS
 .TP
 .BR \-e ", " \-\-elsewhere " " \fIDIR\fR

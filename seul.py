@@ -13,7 +13,7 @@ script; the only file it may write is the report asked for with -o, and it
 refuses to overwrite an existing file. Besides that report, seul keeps one
 file of its own: a cache of the hashes it computed ($XDG_CACHE_HOME/seul/
 hashes.sqlite, disable with --no-cache), so the next run only reads what
-changed. Over ssh it only runs find and md5sum; with rclone, only lsjson.
+changed. Over ssh it only runs find, stat (BusyBox hosts) and md5sum; with rclone, only lsjson.
 
 License: MIT. See README.md and man seul.
 """
@@ -289,6 +289,12 @@ def walk(root, patterns, keep, follow):
                        max(st.st_mtime, st.st_ctime))
 
 
+def run_ssh(host, cmd, input=None):
+    """ssh in batch mode (keys, never a password prompt). SEUL_SSH replaces the ssh command (tests)."""
+    return subprocess.run([*shlex.split(os.environ.get("SEUL_SSH", "ssh")), "-o", "BatchMode=yes", host, cmd],
+                          input=input, capture_output=True, timeout=7200)
+
+
 class Elsewhere:
     """A place where a twin counts as a second copy."""
 
@@ -307,14 +313,24 @@ class Elsewhere:
                     self.by_size[size].append((path, mtime))
         elif self.kind == "ssh":
             host, rpath = self.target.split(":", 1)
-            cmd = f"find {shlex.quote(rpath or '.')} -type f -size +{max(min_size - 1, 0)}c -printf '%s\\t%T@\\t%p\\0'"
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", host, cmd], capture_output=True, timeout=3600)
-            if r.returncode not in (0, 1):
+            where = f"find {shlex.quote(rpath or '.')} -type f -size +{max(min_size - 1, 0)}c"
+            r = run_ssh(host, where + " -printf '%s\\t%T@\\t%p\\0'")
+            if not r.stdout and b"printf" in r.stderr:
+                # BusyBox find (many NAS firmwares) has no -printf: ask stat instead.
+                # One line per file, so a file name containing a newline would be misread.
+                r = run_ssh(host, where + " -exec stat -c '%s %Y %n' {} +")
+                if r.returncode not in (0, 1):
+                    raise RuntimeError(f"ssh {host}: {r.stderr.decode(errors='replace')[-300:]}")
+                for line in r.stdout.decode(errors="surrogateescape").splitlines():
+                    size, mtime, path = line.split(" ", 2)
+                    self.by_size[int(size)].append((path, int(mtime) * 1000))
+            elif r.returncode not in (0, 1):
                 raise RuntimeError(f"ssh {host}: {r.stderr.decode(errors='replace')[-300:]}")
-            for line in r.stdout.split(b"\0"):
-                if line:
-                    size, mtime, path = line.decode(errors="surrogateescape").split("\t", 2)
-                    self.by_size[int(size)].append((path, int(float(mtime) * 1000)))
+            else:
+                for line in r.stdout.split(b"\0"):
+                    if line:
+                        size, mtime, path = line.decode(errors="surrogateescape").split("\t", 2)
+                        self.by_size[int(size)].append((path, int(float(mtime) * 1000)))
         elif self.kind == "rclone":
             r = subprocess.run(["rclone", "lsjson", "-R", "--files-only", "--hash", "--hash-type", "md5",
                                 self.target], capture_output=True, text=True, timeout=7200)
@@ -368,9 +384,7 @@ class Elsewhere:
             mtimes = dict(missing)
             missing = [p for p, _m in missing]
             host = self.target.split(":", 1)[0]
-            r = subprocess.run(["ssh", "-o", "BatchMode=yes", host, "xargs -0 md5sum --"],
-                               input=b"\0".join(p.encode(errors="surrogateescape") for p in missing),
-                               capture_output=True, timeout=7200)
+            r = run_ssh(host, "xargs -0 md5sum", input=b"\0".join(p.encode(errors="surrogateescape") for p in missing))
             for line in r.stdout.decode(errors="surrogateescape").splitlines():
                 h, _sep, p = line.partition("  ")
                 p, h = p.lstrip("*"), h.lstrip("\\")

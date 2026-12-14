@@ -32,7 +32,7 @@ refuse d'écraser un fichier existant. À côté, seul garde son propre cache
 d'empreintes, \fI$XDG_CACHE_HOME/seul/hashes.sqlite\fR (par défaut \fI~/.cache\fR), valable
 tant que taille et date de modification n'ont pas changé ; \fB--no-cache\fR s'en passe.
 .IP \(bu 2
-À distance, il ne lance que \fBfind\fR et \fBmd5sum\fR (ssh), ou
+À distance, il ne lance que \fBfind\fR, \fBstat\fR (machines BusyBox) et \fBmd5sum\fR (ssh), ou
 \fBrclone lsjson\fR (rclone).
 .SH OPTIONS
 .TP

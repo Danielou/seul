@@ -48,8 +48,9 @@ another host over ssh, or a cloud remote through rclone.
 ## Install
 
 **Linux only**, by choice. Python ≥ 3.9, standard library only. `ssh` and `rclone` are needed only
-for those options. Over ssh, the remote host needs GNU `find` and `md5sum` (any ordinary Linux
-distribution; BusyBox-only NAS firmwares may lack `find -printf`).
+for those options. Over ssh, the remote host needs `find`, `md5sum` and `xargs`: GNU or BusyBox, so ordinary
+distributions and most NAS firmwares (Synology, QNAP…) both work. On a BusyBox host, `seul`
+falls back to `stat`; there, a file name containing a newline would be misread.
 
 ```
 pipx install git+https://github.com/Danielou/seul      # or simply:

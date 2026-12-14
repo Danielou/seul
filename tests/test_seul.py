@@ -1,5 +1,5 @@
 """Tests for seul (stdlib unittest). Run: python3 -m unittest discover -s tests"""
-import hashlib, json, os, subprocess, sys, tempfile, time, unittest
+import hashlib, json, os, shutil, subprocess, sys, tempfile, time, unittest
 
 SEUL = os.path.join(os.path.dirname(__file__), "..", "seul.py")
 
@@ -130,6 +130,26 @@ class SeulTest(unittest.TestCase):
         self.assertGreater(fresh, 0)
         self.assertEqual(computed(), 0)                        # everything comes from the cache
         self.assertEqual(computed("--cache-days", "0"), fresh)  # too old: everything is read again
+
+    @unittest.skipUnless(shutil.which("busybox"), "needs busybox")
+    def test_ssh_to_a_busybox_nas(self):
+        # A fake ssh that runs the command locally with only BusyBox tools on the PATH,
+        # like the firmware of many NAS: find has no -printf there.
+        bb = os.path.join(self.cachedir.name, "bin")
+        os.makedirs(bb)
+        for tool in ("find", "stat", "md5sum", "xargs", "sh"):
+            os.symlink(shutil.which("busybox"), os.path.join(bb, tool))
+        fake = os.path.join(self.cachedir.name, "fake-ssh")
+        with open(fake, "w") as f:
+            f.write(f'#!/bin/sh\n# args: -o BatchMode=yes HOST CMD\nexec env PATH={bb} {bb}/sh -c "$4"\n')
+        os.chmod(fake, 0o755)
+        env = dict(os.environ, LANG="C", LC_ALL="C", XDG_CACHE_HOME=self.cachedir.name, SEUL_SSH=fake)
+        r = subprocess.run([sys.executable, SEUL, self.src, "--ssh", "nas:" + self.other, "-q", "-f", "json", "-t"],
+                           capture_output=True, text=True, env=env)
+        data = json.loads(r.stdout)
+        self.assertEqual([os.path.basename(x["path"]) for x in data["twins"]], ["twin.jpg"])
+        self.assertEqual(sorted(os.path.basename(x["path"]) for x in data["alone"]),
+                         ["alone.jpg", "same-size-diff.pdf"])
 
     def test_no_cache_writes_nothing(self):
         self.run_seul("--no-cache")
