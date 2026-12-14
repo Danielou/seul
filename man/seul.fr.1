@@ -1,0 +1,124 @@
+.TH SEUL 1 "14 décembre 2026" "seul 0.1.0" "Commandes utilisateur"
+.SH NOM
+seul \- liste les fichiers précieux qui n'existent qu'en un seul exemplaire
+.SH SYNOPSIS
+.B seul
+[\fIOPTIONS\fR] [\fIDOSSIER\fR...]
+.SH DESCRIPTION
+.B seul
+parcourt récursivement les \fIDOSSIER\fRs (par défaut le dossier personnel) en
+\fBlecture seule\fR, et cherche pour chaque fichier précieux (images, documents,
+notes, modèles 3D, sons, vidéos, archives) un jumeau identique \fIailleurs\fR :
+un dossier local répliqué sur d'autres machines , une
+machine distante en ssh, ou un remote rclone. Les fichiers sans aucun jumeau
+sont rapportés, groupés par dossier, du plus lourd au plus léger.
+.PP
+Une sauvegarde sur le même ordinateur ne compte pas
+comme « ailleurs » : un vol ou un incendie emporte les deux.
+.PP
+La comparaison se fait d'abord par la taille ; à taille égale, par empreinte
+MD5 du contenu \fBentier\fR. Deux fichiers ne sont déclarés jumeaux que si
+leur contenu est identique octet pour octet (aux collisions MD5 près, sans
+objet ici).
+.SH GARANTIES
+.IP \(bu 2
+Les fichiers parcourus ne sont ouverts qu'en lecture (O_RDONLY, O_NOATIME si permis).
+.IP \(bu 2
+\fBseul\fR n'efface, ne déplace, ne copie, ne renomme et ne modifie rien.
+Il ne produit aucun script d'action.
+.IP \(bu 2
+Le seul fichier qu'il peut écrire est le rapport demandé par \fB-o\fR ; il
+refuse d'écraser un fichier existant.
+.IP \(bu 2
+À distance, il ne lance que \fBfind\fR et \fBmd5sum\fR (ssh), ou
+\fBrclone lsjson\fR (rclone).
+.SH OPTIONS
+.TP
+.BR \-e ", " \-\-elsewhere " " \fIDOSSIER\fR
+Dossier local dont le contenu existe aussi hors de cette machine. Répétable.
+Ce dossier n'est pas parcouru comme source.
+.TP
+.BR \-s ", " \-\-ssh " " \fIHÔTE:CHEMIN\fR
+Copies sur une autre machine, par exemple \fBnas:/srv/sauvegarde\fR. Répétable.
+.TP
+.BR \-r ", " \-\-rclone " " \fIREMOTE:CHEMIN\fR
+Copies sur un remote rclone, par exemple \fBgdrive:\fR (lent sur un gros Drive).
+.TP
+.BR \-c ", " \-\-category " " \fICAT\fR
+Ne garder qu'une catégorie : image, document, note, 3d, audio, video, archive. Répétable.
+.TP
+.BR \-a ", " \-\-all
+Tous les fichiers, même hors des catégories.
+.TP
+.BR \-m ", " \-\-min\-size " " \fITAILLE\fR
+Ignorer les fichiers plus petits (défaut 10k ; suffixes k, m, g).
+.TP
+.BR \-x ", " \-\-exclude " " \fIMOTIF\fR
+Nom de dossier ou chemin absolu à sauter. Répétable. Sont sautés par défaut :
+caches, .git, environnements Python et Node, corbeille, flatpak, cargo, rustup, navigateurs.
+.TP
+.B \-\-no\-default\-excludes
+Ne rien sauter par défaut.
+.TP
+.BR \-L ", " \-\-follow\-links
+Suivre les liens symboliques de dossiers (non par défaut). Un même fichier
+vu par deux chemins (lien dur) n'est compté qu'une fois.
+.TP
+.BR \-d ", " \-\-depth " " \fIN\fR
+Regrouper le rapport à N niveaux sous chaque dossier parcouru (défaut 2).
+.TP
+.BR \-l ", " \-\-list " " \fIN\fR
+Nombre de fichiers listés par dossier (défaut 10 ; 0 = tous).
+.TP
+.BR \-t ", " \-\-twins
+Lister aussi les fichiers qui ont un jumeau, et où.
+.TP
+.BR \-f ", " \-\-format " " \fBmd\fR|\fBtsv\fR|\fBjson\fR
+Format du rapport (défaut Markdown).
+.TP
+.BR \-o ", " \-\-output " " \fIFICHIER\fR
+Écrire le rapport dans un fichier neuf plutôt que sur la sortie standard.
+.TP
+.BR \-q ", " \-\-quiet
+Pas de progression sur la sortie d'erreur.
+.TP
+.BR \-V ", " \-\-version
+Version.
+.TP
+.BR \-h ", " \-\-help
+Aide courte.
+.SH ENVIRONNEMENT
+.TP
+.B SEUL_ELSEWHERE
+Dossiers \fB--elsewhere\fR par défaut, séparés par deux-points.
+.TP
+.BR LANG ", " LC_ALL
+Messages en français si la locale commence par \fBfr\fR, sinon en anglais.
+.SH CODE DE RETOUR
+.B 0
+aucun fichier seul ;
+.B 1
+au moins un fichier seul ;
+.B 2
+erreur (aucun ailleurs, ssh ou rclone en échec, rapport déjà existant).
+.SH EXEMPLES
+.TP
+.B seul ~/Images \-\-elsewhere ~/Nextcloud
+Ce qui, dans ~/Images, n'est pas dans le dossier synchronisé.
+.TP
+.B seul ~ \-\-ssh nas:/srv/sauvegarde \-o ~/seul\-rapport.md
+Tout le dossier personnel, comparé à un NAS, rapport dans un fichier.
+.TP
+.B seul ~/Scans \-c document \-m 100k \-l 0
+Tous les documents scannés de plus de 100 Kio sans jumeau.
+.SH LIMITES
+Un fichier légèrement modifié (photo retouchée, note éditée) n'a plus de
+jumeau : il apparaît comme seul. Un remote rclone sans empreinte MD5 ne peut
+pas confirmer de jumeau. Le parcours d'un dossier en cours de modification
+peut donner un rapport déjà périmé.
+.SH VOIR AUSSI
+.BR fclones (1),
+.BR rmlint (1),
+.BR git\-annex (1),
+.BR rclone (1),
+.BR restic (1)

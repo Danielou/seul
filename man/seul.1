@@ -1,0 +1,117 @@
+.TH SEUL 1 "December 2026" "seul 0.1.0" "User Commands"
+.SH NAME
+seul \- find the precious files that exist in only one copy
+.SH SYNOPSIS
+.B seul
+[\fIOPTIONS\fR] [\fIDIR\fR...]
+.SH DESCRIPTION
+.B seul
+("alone" in French) walks each \fIDIR\fR (default: the home directory)
+\fBread-only\fR and, for each precious file (images, documents, notes, 3D
+models, audio, video, archives), looks for an identical twin \fIelsewhere\fR:
+a local folder replicated off this machine, a remote host over ssh, or an
+rclone remote. Files with no twin are reported, grouped by directory, heaviest first.
+.PP
+A backup on the same machine does not count as elsewhere: a theft or a fire takes both.
+.PP
+Files are compared by size first, then by the MD5 of their \fBfull\fR content.
+Names do not matter: a renamed copy is still a copy.
+.SH GUARANTEES
+.IP \(bu 2
+Walked files are only opened read-only (O_RDONLY, O_NOATIME when allowed).
+.IP \(bu 2
+\fBseul\fR never deletes, moves, copies, renames or modifies anything, and never
+writes an action script.
+.IP \(bu 2
+The only file it may write is the report asked for with \fB-o\fR; it refuses to
+overwrite an existing file.
+.IP \(bu 2
+Remotely it only runs \fBfind\fR and \fBmd5sum\fR (ssh) or \fBrclone lsjson\fR.
+.SH OPTIONS
+.TP
+.BR \-e ", " \-\-elsewhere " " \fIDIR\fR
+Local folder whose content also lives off this machine (synced, backed up). Repeatable.
+This folder is not walked as a source.
+.TP
+.BR \-s ", " \-\-ssh " " \fIHOST:PATH\fR
+Copies on another machine, e.g. \fBnas:/srv/backup\fR. Repeatable. Uses ssh in batch mode
+(keys, no password prompt).
+.TP
+.BR \-r ", " \-\-rclone " " \fIREMOTE:PATH\fR
+Copies on an rclone remote, e.g. \fBgdrive:Photos\fR. Repeatable; can be slow.
+.TP
+.BR \-c ", " \-\-category " " \fICAT\fR
+Only keep a category: image, document, note, 3d, audio, video, archive. Repeatable.
+.TP
+.BR \-a ", " \-\-all
+Every file, even outside the categories.
+.TP
+.BR \-m ", " \-\-min\-size " " \fISIZE\fR
+Skip smaller files (default 10k; suffixes k, m, g).
+.TP
+.BR \-x ", " \-\-exclude " " \fIPATTERN\fR
+Directory name or absolute path to skip. Repeatable. Skipped by default: caches, .git,
+Python and Node environments, trash, flatpak, cargo, rustup, browser profiles.
+.TP
+.B \-\-no\-default\-excludes
+Skip nothing by default.
+.TP
+.BR \-L ", " \-\-follow\-links
+Follow symbolic links to directories. A file seen through two hard links counts once.
+.TP
+.BR \-d ", " \-\-depth " " \fIN\fR
+Group the report N levels under each walked directory (default 2).
+.TP
+.BR \-l ", " \-\-list " " \fIN\fR
+Files listed per directory (default 10; 0 = all).
+.TP
+.BR \-t ", " \-\-twins
+Also list the files that have a twin, and where.
+.TP
+.BR \-f ", " \-\-format " " \fBmd\fR|\fBtsv\fR|\fBjson\fR
+Report format (default Markdown).
+.TP
+.BR \-o ", " \-\-output " " \fIFILE\fR
+Write the report to a new file instead of standard output.
+.TP
+.BR \-q ", " \-\-quiet
+No progress on standard error.
+.TP
+.BR \-V ", " \-\-version
+Print the version.
+.TP
+.BR \-h ", " \-\-help
+Short help.
+.SH ENVIRONMENT
+.TP
+.B SEUL_ELSEWHERE
+Colon-separated list of default \fB--elsewhere\fR folders.
+.TP
+.BR LANG ", " LC_ALL ", " LC_MESSAGES
+Messages are in French when the locale starts with \fBfr\fR, otherwise in English.
+.SH EXIT STATUS
+.B 0
+no file alone;
+.B 1
+at least one file alone;
+.B 2
+error (no elsewhere given, ssh or rclone failure, output file exists).
+.SH EXAMPLES
+.TP
+.B seul ~/Pictures \-\-elsewhere ~/Nextcloud
+What in ~/Pictures is not in the synced folder.
+.TP
+.B seul ~ \-\-ssh nas:/srv/backup \-o ~/seul\-report.md
+The whole home against a NAS, report to a file.
+.TP
+.B seul ~/Scans \-c document \-m 100k \-l 0
+Every scanned document over 100 KiB with no twin.
+.SH LIMITS
+A slightly edited file has no twin anymore and shows as alone. An rclone remote without
+MD5 hashes cannot confirm twins. Files changing during the walk may make the report stale.
+.SH SEE ALSO
+.BR fclones (1),
+.BR rmlint (1),
+.BR git\-annex (1),
+.BR rclone (1),
+.BR restic (1)
